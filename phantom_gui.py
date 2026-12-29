@@ -1,6 +1,12 @@
+"""
+Tkinter Control Panel for the EvoFox Phantom Air (Windows).
+Run: python phantom_gui.py
+"""
 import tkinter as tk
 from tkinter import colorchooser, messagebox, ttk
 from phantom_driver import (
+    BUTTON_ACTIONS,
+    BUTTON_LABELS,
     CUSTOM_DPI_CHOICES,
     FACTORY_PRESETS,
     LIGHTING_MODES,
@@ -13,26 +19,10 @@ class PhantomApp:
         self.root = root
         root.title("EvoFox Phantom Air — Control Panel")
         root.configure(bg="#11131a")
-        root.geometry("500x510")
+        root.geometry("500x520")
         root.resizable(False, False)
-        
-        style = ttk.Style(root)
-        style.theme_use("clam")
-        style.configure(
-            "TCombobox",
-            fieldbackground="#1c212e",
-            background="#222838",
-            foreground="#e6edf3",
-            arrowcolor="#00f0ff",
-        )
-        style.map(
-            "TCombobox",
-            fieldbackground=[("readonly", "#1c212e")],
-            foreground=[("readonly", "#e6edf3")],
-            selectbackground=[("readonly", "#293245")],
-            selectforeground=[("readonly", "#00f0ff")],
-        )
 
+        # Configure dark clam theme once so all widgets (including Comboboxes) stay readable
         style = ttk.Style(root)
         style.theme_use("clam")
         style.configure(".", background="#11131a", foreground="#e6edf3", font=("Segoe UI", 10))
@@ -43,6 +33,20 @@ class PhantomApp:
         style.map("TButton", background=[("active", "#2f384e")])
         style.configure("Accent.TButton", background="#00b8d4", foreground="#0a0c10", font=("Segoe UI", 10, "bold"))
         style.map("Accent.TButton", background=[("active", "#00e5ff")])
+        style.configure(
+            "TCombobox",
+            fieldbackground="#1c212e",
+            background="#222838",
+            foreground="#e6edf3",
+            arrowcolor="#00f0ff",
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "#1c212e"), ("disabled", "#151821")],
+            foreground=[("readonly", "#e6edf3"), ("disabled", "#636e7f")],
+            selectbackground=[("readonly", "#293245")],
+            selectforeground=[("readonly", "#00f0ff")],
+        )
 
         self.loaded = False
         self.color = "#00f0ff"
@@ -52,21 +56,27 @@ class PhantomApp:
 
         self.tab_rgb = ttk.Frame(tabs, padding=14)
         self.tab_perf = ttk.Frame(tabs, padding=14)
+        self.tab_buttons = ttk.Frame(tabs, padding=14)
         tabs.add(self.tab_rgb, text="RGB Lighting")
         tabs.add(self.tab_perf, text="DPI & Polling")
+        tabs.add(self.tab_buttons, text="Buttons")
 
         self._build_rgb_tab()
         self._build_perf_tab()
+        self._build_buttons_tab()
 
         bar = ttk.Frame(root, padding=(14, 0, 14, 12))
         bar.pack(fill="x")
         ttk.Button(bar, text="Read Mouse", command=self.read_mouse).pack(side="left", padx=(0, 6))
         ttk.Button(bar, text="Restore Buttons", command=self.restore_buttons).pack(side="left")
 
-        self.status = tk.StringVar(value="Ready. Click 'Read Mouse' before editing DPI/polling.")
+        self.status = tk.StringVar(value="Ready. Reading mouse state...")
         ttk.Label(root, textvariable=self.status, foreground="#7d8da3",
                   padding=(14, 0, 14, 10)).pack(fill="x", anchor="w")
+
+        # Auto-read current hardware state shortly after the window opens
         self.root.after(150, self.read_mouse)
+
     def _build_rgb_tab(self):
         self.rgb_mode = tk.StringVar(value="Off")
         self.brightness = tk.IntVar(value=7)
@@ -129,6 +139,37 @@ class PhantomApp:
         ttk.Button(self.tab_perf, text="Save to Mouse", style="Accent.TButton",
                    command=self.apply_perf).grid(row=9, column=3, pady=(10, 0), sticky="w")
 
+    def _build_buttons_tab(self):
+        self.button_vars: list[tk.StringVar] = []
+        default_actions = ("Left Click", "Middle Click", "Right Click", "Back", "Forward", "DPI Up (Cycle)")
+        action_list = list(BUTTON_ACTIONS.keys())
+
+        ttk.Label(self.tab_buttons, text="Physical Button", foreground="#8fa1b8").grid(
+            row=0, column=0, sticky="w", padx=6, pady=(0, 6)
+        )
+        ttk.Label(self.tab_buttons, text="Assigned Action", foreground="#8fa1b8").grid(
+            row=0, column=1, sticky="w", padx=6, pady=(0, 6)
+        )
+
+        for i, label in enumerate(BUTTON_LABELS):
+            var = tk.StringVar(value=default_actions[i])
+            ttk.Label(self.tab_buttons, text=label).grid(row=i + 1, column=0, sticky="w", padx=6, pady=4)
+            # Only Wheel Click (1) and the two side thumb buttons (3, 4) are editable
+            state = "readonly" if i in (1, 3, 4) else "disabled"
+            ttk.Combobox(
+                self.tab_buttons, textvariable=var, values=action_list, state=state, width=20
+            ).grid(row=i + 1, column=1, sticky="w", padx=6, pady=4)
+            self.button_vars.append(var)
+
+        ttk.Button(self.tab_buttons, text="Save Buttons", style="Accent.TButton",
+                   command=self.apply_buttons).grid(row=7, column=1, sticky="w", padx=6, pady=(12, 6))
+        ttk.Label(
+            self.tab_buttons,
+            text="Note: Unplug the mouse for 5 seconds and replug after changing buttons.",
+            foreground="#7d8da3",
+            wraplength=420,
+        ).grid(row=8, column=0, columnspan=2, sticky="w", padx=6, pady=(4, 0))
+
     def pick_color(self):
         chosen = colorchooser.askcolor(self.color)[1]
         if chosen:
@@ -153,6 +194,8 @@ class PhantomApp:
             if state["custom_dpi"] in CUSTOM_DPI_CHOICES:
                 self.custom_dpi.set(state["custom_dpi"])
             self.polling_rate.set(state["polling_rate"])
+            for i, action in enumerate(state["buttons"]):
+                self.button_vars[i].set(action)
             self.loaded = True
         self._run(task, "Mouse read successfully (first-time backup saved to backup_original.json).")
 
@@ -173,6 +216,7 @@ class PhantomApp:
             return
         if not messagebox.askyesno("Confirm", "Write DPI stages and polling rate to mouse memory?"):
             return
+
         def task(mouse: PhantomAirDriver):
             mouse.apply_performance(
                 [v.get() for v in self.en_vars],
@@ -181,6 +225,17 @@ class PhantomApp:
                 self.polling_rate.get(),
             )
         self._run(task, "Saved DPI & polling rate to mouse memory.")
+
+    def apply_buttons(self):
+        if not self.loaded:
+            messagebox.showinfo("Phantom Air", "Click 'Read Mouse' first so a backup is saved.")
+            return
+        if not messagebox.askyesno("Confirm", "Write these button mappings to mouse memory?"):
+            return
+
+        def task(mouse: PhantomAirDriver):
+            mouse.apply_buttons([v.get() for v in self.button_vars])
+        self._run(task, "Buttons saved. Unplug for 5 seconds and replug to apply.")
 
     def restore_buttons(self):
         if not messagebox.askyesno("Restore Buttons", "Write the default 6-button layout back to the mouse?"):
