@@ -45,23 +45,52 @@ LIGHTING_MODES: dict[str, tuple[int, bool]] = {
 
 DEFAULT_BUTTONS = bytes((0x21, 0x22, 0x23, 0x24, 0x25, 0x26))
 
+# Register order at 0x0008: [Left, Wheel/Middle, Right, Back, Forward, DPI]
+BUTTON_LABELS = (
+    "Left Button",
+    "Wheel Click (Middle)",
+    "Right Button",
+    "Back (Side)",
+    "Forward (Side)",
+    "DPI Button",
+)
+
+BUTTON_ACTIONS: dict[str, int] = {
+    "Left Click":       0x21,
+    "Middle Click":     0x22,
+    "Right Click":      0x23,
+    "Back":             0x24,
+    "Forward":          0x25,
+    "DPI Up (Cycle)":   0x26,
+    "DPI Down (Cycle)": 0x2C,
+    "Next Profile":     0x2D,
+    "Next Lighting":    0x35,
+    "Double Click":     0x28,
+    "Rapid Fire":       0x29,
+    "Disabled":         0x3F,
+}
+CODE_TO_ACTION = {code: label for label, code in BUTTON_ACTIONS.items()}
+
 
 def _inv_nibble(channel: int) -> int:
+    """Invert a 0–255 RGB channel into a 4-bit hardware nibble (0x0F..0x00)."""
     return 0x0F - (max(0, min(255, channel)) // 16)
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    """Convert a #RRGGBB hex string to an (R, G, B) integer tuple."""
     c = hex_color.lstrip("#")
     return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
 
 
 def _dpi_to_code(dpi: int) -> int:
+    """Encode a supported DPI value into the A825 4-bit scale nibble (skips 9)."""
     idx = SUPPORTED_DPI.index(dpi)
     return (idx + 1 + int(idx >= 8)) & 0x0F
 
 
 def _code_to_dpi(code: int, slot_index: int = 0) -> int:
-    # Preserve factory high-DPI interpretation for slots 4 and 5 (7200 and 12800)
+    """Decode a 4-bit scale nibble, preserving factory high-DPI defaults for slots 4 and 5."""
     if slot_index == 4 and code == _dpi_to_code(7200):
         return 7200
     if slot_index == 5 and code == _dpi_to_code(12800):
@@ -73,10 +102,13 @@ def _code_to_dpi(code: int, slot_index: int = 0) -> int:
 
 
 def _mem_pkt(op: int, addr: int, offset: int = 0, val: int = 0, last: int = 0) -> bytes:
+    """Build an 8-byte command 0x18 memory transaction packet."""
     return bytes((REPORT_ID, 0x18, op, offset, addr & 0xFF, (addr >> 8) & 0xFF, val, last))
 
 
 class PhantomAirDriver:
+    """Windows hidapi transport and protocol encoder for the EvoFox Phantom Air."""
+
     def __init__(self, backup_path: Path = Path("backup_original.json")):
         self.backup_path = backup_path
         matches = [
@@ -110,6 +142,7 @@ class PhantomAirDriver:
         return data[:REPORT_LEN]
 
     def read_memory(self, address: int, length: int = 8) -> bytes:
+        """Read a persistent memory block without modifying onboard contents."""
         last = length - 1
         for i in range(length):
             self._send(_mem_pkt(0x03, address, i, 0, last))
@@ -131,6 +164,7 @@ class PhantomAirDriver:
         return bytes(out)
 
     def write_memory(self, address: int, data: bytes, verify: bool = True) -> None:
+        """Write a persistent memory block and verify it with a fresh read."""
         last = len(data) - 1
         for i, val in enumerate(data):
             self._send(_mem_pkt(0x03, address, i, val, last))
@@ -148,6 +182,7 @@ class PhantomAirDriver:
                 )
 
     def finalize(self) -> None:
+        """Commit pending memory writes to the active firmware runtime."""
         self._send(_mem_pkt(0x10, 0x0000))
         time.sleep(0.002)
         self._send(_mem_pkt(0x00, 0x0000))
@@ -155,6 +190,7 @@ class PhantomAirDriver:
         self._send(bytes((REPORT_ID, 0x20, 0, 0, 0, 0, 0, 0)))
 
     def read_state(self) -> dict:
+        """Read onboard memory blocks, create a one-time backup, and decode state."""
         blocks = {addr: self.read_memory(addr, 8) for addr in (0x0008, 0x0010, 0x0018, 0x0020, 0x0028)}
         state_blk = blocks[0x0018]
         if state_blk[1] == 0x00:
@@ -183,12 +219,16 @@ class PhantomAirDriver:
         enabled_7 = [bool(mask & (1 << i)) for i in range(6)] + [has_custom]
         active_7 = 6 if (has_custom and hw_active == 5) else hw_active
 
+        btn_blk = blocks[0x0008]
+        buttons = [CODE_TO_ACTION.get(btn_blk[i], "Disabled") for i in range(6)]
+
         return {
             "blocks": blocks,
             "enabled": enabled_7,
             "active_stage": active_7,
             "custom_dpi": custom_dpi,
             "polling_rate": polling,
+            "buttons": buttons,
         }
 
     def set_lighting(
@@ -199,6 +239,7 @@ class PhantomAirDriver:
         speed: int = 3,
         direction: int = 0,
     ) -> None:
+        """Apply volatile RGB lighting mode/color immediately (resets on USB replug)."""
         mode_byte, uses_color = LIGHTING_MODES[mode_name]
         is_off = mode_name == "Off"
         color = "#000000" if is_off else hex_color
@@ -233,8 +274,8 @@ class PhantomAirDriver:
         polling_rate: int,
     ) -> None:
         """
-        Keeps Stages 1-6 fixed on factory presets (600..12800).
-        If Stage 7 (index 6) is active or enabled, maps custom_dpi onto slot 6.
+        Keep Stages 1–6 fixed on factory presets (600..12800).
+        If Stage 7 (index 6) is active or enabled, map custom_dpi onto slot 6.
         """
         if not any(enabled_7):
             raise ValueError("Keep at least one DPI stage enabled.")
@@ -268,7 +309,21 @@ class PhantomAirDriver:
         self.write_memory(0x0018, bytes(live_18))
         self.finalize()
 
+    def apply_buttons(self, action_labels: list[str]) -> None:
+        """Write custom button assignments to 0x0008, locking Left, Right, and DPI."""
+        if len(action_labels) != 6:
+            raise ValueError("Exactly 6 button assignments are required.")
+        live_08 = bytearray(self.read_memory(0x0008, 8))
+        codes = [BUTTON_ACTIONS[label] for label in action_labels]
+        # Safety guard: only allow Wheel Click (1), Back (3), and Forward (4) to change
+        for locked_idx in (0, 2, 5):
+            codes[locked_idx] = DEFAULT_BUTTONS[locked_idx]
+        live_08[:6] = bytes(codes)
+        self.write_memory(0x0008, bytes(live_08))
+        self.finalize()
+
     def restore_default_buttons(self) -> None:
+        """Restore the default 6-button layout (Left, Middle, Right, Back, Forward, DPI)."""
         live_08 = bytearray(self.read_memory(0x0008, 8))
         live_08[:6] = DEFAULT_BUTTONS
         self.write_memory(0x0008, bytes(live_08))
